@@ -76,7 +76,10 @@ kotlin {
 mavenPublishing {
     publishToMavenCentral()
 
-    signAllPublications()
+    val isLocalPublish = gradle.startParameter.taskNames.any { it.contains("publishToMavenLocal") }
+    if (!isLocalPublish) {
+        signAllPublications()
+    }
 
     coordinates(
         groupId = "com.biggates",
