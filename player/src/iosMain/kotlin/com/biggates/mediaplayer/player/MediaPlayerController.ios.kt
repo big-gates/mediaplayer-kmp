@@ -118,7 +118,7 @@ actual class PlatformNetworkInfoProvider actual constructor() : NetworkInfoProvi
  * iOS 실제 플레이어 구현입니다. AVPlayer 를 사용합니다.
  */
 @OptIn(ExperimentalForeignApi::class)
-actual class MediaPlayerController actual constructor() : MediaQueueController {
+actual class MediaPlayerController actual constructor(): BaseMediaPlayerController() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var avPlayer: AVPlayer? = null
     private var periodicObserver: Any? = null
@@ -129,7 +129,7 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
     private var playerLayer: AVPlayerLayer? = null
 
     private val _events = MutableStateFlow(PlayerEvent(PlaybackState.Idle, 0, 0, 0))
-    actual val events = _events.asStateFlow()
+    actual override val events = _events.asStateFlow()
 
     private val _queue = MutableStateFlow<List<MediaItem>>(emptyList())
     actual override val queue = _queue.asStateFlow()
@@ -145,7 +145,10 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
         val list = _queue.value
         if (list.isEmpty()) return
         currentIndex = (currentIndex + 1).coerceAtMost(list.lastIndex)
-        scope.launch { prepare(list[currentIndex], CachePolicy()); play() }
+        scope.launch {
+            prepare(list[currentIndex], CachePolicy())
+            play()
+        }
     }
 
     /** 이전 항목으로 이동합니다. */
@@ -153,7 +156,10 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
         val list = _queue.value
         if (list.isEmpty()) return
         currentIndex = (currentIndex - 1).coerceAtLeast(0)
-        scope.launch { prepare(list[currentIndex], CachePolicy()); play() }
+        scope.launch {
+            prepare(list[currentIndex], CachePolicy())
+            play()
+        }
     }
 
     /** @return 현재 항목 또는 null */
@@ -164,7 +170,7 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
      * @param item 준비할 미디어 항목
      * @param cachePolicy 적용할 캐시 정책(미사용; iOS는 스트리밍 우선)
      */
-    actual suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy) {
+    actual override suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy) {
         releaseObservers()
         val nsUrl = NSURL.URLWithString(item.url) ?: error("잘못된 URL")
         val asset = AVURLAsset(uRL = nsUrl, options = null)
@@ -205,15 +211,15 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
     }
 
     /** 재생 시작 또는 재개합니다. */
-    actual fun play() { avPlayer?.play(); _events.update { it.copy(state = PlaybackState.Playing) } }
+    actual override fun play() { avPlayer?.play(); _events.update { it.copy(state = PlaybackState.Playing) } }
     /** 일시 정지합니다. */
-    actual fun pause() { avPlayer?.pause(); _events.update { it.copy(state = PlaybackState.Paused) } }
+    actual override fun pause() { avPlayer?.pause(); _events.update { it.copy(state = PlaybackState.Paused) } }
 
     /**
      * 재생을 정지합니다.
      * @param release true 이면 내부 자원을 함께 해제합니다.
      */
-    actual fun stop(release: Boolean) {
+    actual override fun stop(release: Boolean) {
         avPlayer?.pause()
         if (release) { releaseObservers(); avPlayer = null }
         _events.update { it.copy(state = PlaybackState.Idle) }
@@ -262,26 +268,26 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
     }
 
     /** @param positionMillis 이동할 위치(밀리초) */
-    actual fun seekTo(positionMillis: Long) {
+    actual override fun seekTo(positionMillis: Long) {
         val sec = positionMillis.toDouble() / 1000.0
         avPlayer?.seekToTime(CMTimeMakeWithSeconds(sec, 600))
     }
 
     /** @param speed 배속 값 */
-    actual fun setSpeed(speed: Float) { avPlayer?.rate = speed; _events.update { it.copy(speed = speed) } }
+    actual override fun setSpeed(speed: Float) { avPlayer?.rate = speed; _events.update { it.copy(speed = speed) } }
 
     /** @param volume 0.0..1.0 범위의 값 */
-    actual fun setVolume(volume: Float) { avPlayer?.volume = volume.coerceIn(0f, 1f) }
+    actual override fun setVolume(volume: Float) { avPlayer?.volume = volume.coerceIn(0f, 1f) }
 
     /** @return 재생 중이면 true */
-    actual fun isPlaying(): Boolean = (avPlayer?.rate ?: 0f) > 0f
+    actual override fun isPlaying(): Boolean = (avPlayer?.rate ?: 0f) > 0f
     /** @return 현재 위치(밀리초) */
-    actual fun currentPositionMillis(): Long = avPlayer?.currentTime()?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
+    actual override fun currentPositionMillis(): Long = avPlayer?.currentTime()?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
     /** @return 전체 길이(밀리초, 알 수 없으면 0) */
-    actual fun durationMillis(): Long = avPlayer?.currentItem?.duration?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
+    actual override fun durationMillis(): Long = avPlayer?.currentItem?.duration?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
 
     /** @param policy 적용할 프리로드 정책 */
-    actual fun configurePreloader(policy: PreloadPolicy) {
+    actual override fun configurePreloader(policy: PreloadPolicy) {
         // 현재 구현에서는 정책 값을 단순 저장만 한다.
         // 필요 시 AVURLAssetResourceLoaderDelegate 등을 이용해 더 정교한 제어를 추가할 수 있다.
         // (여기서는 컨트롤러 내부 상태로만 보관)
@@ -294,7 +300,7 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
      * @param item 대상 항목
      * @param headMillis 앞부분 선다운로드 시간 예산(밀리초)
      */
-    actual suspend fun preload(item: MediaItem, headMillis: Long) {
+    actual override suspend fun preload(item: MediaItem, headMillis: Long) {
         // 라이브 스트림은 건너뛴다.
         if (item.isLive) return
 
@@ -310,7 +316,7 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
      *
      * @param item 대상 항목
      */
-    actual suspend fun downloadOffline(item: MediaItem) {
+    actual override suspend fun downloadOffline(item: MediaItem) {
         if (item.isLive) return
 
         val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
@@ -322,12 +328,12 @@ actual class MediaPlayerController actual constructor() : MediaQueueController {
     /**
      * @param itemId 제거할 항목 식별자
      */
-    actual suspend fun removeOffline(itemId: String) {
+    actual override suspend fun removeOffline(itemId: String) {
         IosAssetDownloader.removeOffline(itemId)
     }
 
     /** @return 캐시 정보(샘플: 미구현) */
-    actual suspend fun getCacheInfo(itemId: String): CacheInfo =
+    actual override suspend fun getCacheInfo(itemId: String): CacheInfo =
         CacheInfo(itemId = itemId, bytesCached = 0, bytesTotal = null, offlineReady = false)
 
     /** 내부 옵저버 해제 */

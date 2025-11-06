@@ -153,74 +153,64 @@ data class CacheInfo(
     val offlineReady: Boolean,
 )
 
-
-/**
- * 공통에서 사용하는 플레이어 컨트롤러입니다.
- * 플랫폼별로 실제 구현이 제공되며, 공통 코드는 이 API 만 의존합니다.
- */
-expect class MediaPlayerController() : MediaQueueController {
-    override val queue: StateFlow<List<MediaItem>>
-    override fun setQueue(config: QueueConfig)
-    override fun next()
-    override fun previous()
-    override fun current(): MediaItem?
+abstract class BaseMediaPlayerController() : MediaQueueController {
     /** 재생 이벤트 스트림 */
-    val events: StateFlow<PlayerEvent>
+    abstract val events: StateFlow<PlayerEvent>
 
     /**
      * 항목을 준비합니다. 정책에 따라 캐시/데이터 소스가 구성됩니다.
      * @param item 준비할 미디어 항목
      * @param cachePolicy 적용할 캐시 정책(기본값: [CachePolicy])
      */
-    suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy = CachePolicy())
+    abstract suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy = CachePolicy())
 
     /** 재생 시작 또는 재개합니다. */
-    fun play()
+    abstract fun play()
 
     /** 일시 정지합니다. */
-    fun pause()
+    abstract fun pause()
 
     /**
      * 재생을 정지합니다.
      * @param release true 이면 내부 자원을 함께 해제합니다.
      */
-    fun stop(release: Boolean = false)
+    abstract fun stop(release: Boolean = false)
 
     /**
      * 지정 위치로 탐색합니다.
      * @param positionMillis 이동할 위치(밀리초)
      */
-    fun seekTo(positionMillis: Long)
+    abstract fun seekTo(positionMillis: Long)
 
     /**
      * 재생 속도를 설정합니다.
      * @param speed 배속 값(예: 1.0f)
      */
-    fun setSpeed(speed: Float)
+    abstract fun setSpeed(speed: Float)
 
     /**
      * 볼륨을 설정합니다.
      * @param volume 0.0..1.0 범위의 값
      */
-    fun setVolume(volume: Float)
+    abstract fun setVolume(volume: Float)
 
     /**
      * 현재 재생 중인지 여부를 반환합니다.
      * @return 재생 중이면 true
      */
-    fun isPlaying(): Boolean
+    abstract fun isPlaying(): Boolean
 
     /**
      * 현재 재생 위치를 반환합니다.
      * @return 밀리초 단위의 위치
      */
-    fun currentPositionMillis(): Long
+    abstract fun currentPositionMillis(): Long
 
     /**
      * 전체 길이를 반환합니다.
      * @return 밀리초 단위의 길이(알 수 없으면 0)
      */
-    fun durationMillis(): Long
+    abstract fun durationMillis(): Long
 
     // ---- 프리로드 & 오프라인 ----
 
@@ -228,33 +218,69 @@ expect class MediaPlayerController() : MediaQueueController {
      * 프리로드 정책을 설정합니다.
      * @param policy 적용할 프리로드 정책
      */
-    fun configurePreloader(policy: PreloadPolicy)
+    abstract fun configurePreloader(policy: PreloadPolicy)
 
     /**
      * 지정 항목의 앞부분을 선로딩합니다.
      * @param item 대상 항목
      * @param headMillis 앞부분 프리로드 목표 시간(밀리초)
      */
-    suspend fun preload(item: MediaItem, headMillis: Long)
+    abstract suspend fun preload(item: MediaItem, headMillis: Long)
 
     /**
      * 지정 항목 전체를 오프라인으로 다운로드합니다.
      * @param item 대상 항목
      */
-    suspend fun downloadOffline(item: MediaItem)
+    abstract suspend fun downloadOffline(item: MediaItem)
 
     /**
      * 지정 항목의 오프라인/캐시 데이터를 제거합니다.
      * @param itemId 제거할 항목 식별자
      */
-    suspend fun removeOffline(itemId: String)
+    abstract suspend fun removeOffline(itemId: String)
 
     /**
      * 지정 항목의 캐시 현황을 조회합니다.
      * @param itemId 대상 항목 식별자
      * @return 캐시 정보
      */
-    suspend fun getCacheInfo(itemId: String): CacheInfo
+    abstract suspend fun getCacheInfo(itemId: String): CacheInfo
+}
+
+/**
+ * 공통에서 사용하는 플레이어 컨트롤러입니다.
+ * 플랫폼별로 실제 구현이 제공되며, 공통 코드는 이 API 만 의존합니다.
+ */
+expect class MediaPlayerController() : BaseMediaPlayerController {
+    override val events: StateFlow<PlayerEvent>
+    override suspend fun prepare(
+        item: MediaItem,
+        cachePolicy: CachePolicy
+    )
+
+    override fun play()
+    override fun pause()
+    override fun stop(release: Boolean)
+    override fun seekTo(positionMillis: Long)
+    override fun setSpeed(speed: Float)
+    override fun setVolume(volume: Float)
+    override fun isPlaying(): Boolean
+    override fun currentPositionMillis(): Long
+    override fun durationMillis(): Long
+    override fun configurePreloader(policy: PreloadPolicy)
+    override suspend fun preload(
+        item: MediaItem,
+        headMillis: Long
+    )
+
+    override suspend fun downloadOffline(item: MediaItem)
+    override suspend fun removeOffline(itemId: String)
+    override suspend fun getCacheInfo(itemId: String): CacheInfo
+    override val queue: StateFlow<List<MediaItem>>
+    override fun setQueue(config: QueueConfig)
+    override fun next()
+    override fun previous()
+    override fun current(): MediaItem?
 }
 
 /** 배터리 정보를 제공하는 기대 선언입니다. */

@@ -7,24 +7,25 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.view.TextureView
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.MediaItem as ExoMediaItem
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.Downloader
-import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.ui.PlayerView
+import com.biggates.mediaplayer.player.AndroidCacheHolder.sharedCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.media3.common.MediaItem as ExoMediaItem
 
 
 /**
@@ -129,14 +131,13 @@ private fun estimateByteBudgetForHead(headMillis: Long, assumedKbps: Int = 256):
 /**
  * Android 실제 플레이어 구현입니다. Media3/ExoPlayer 를 사용합니다.
  */
-@UnstableApi
-actual class MediaPlayerController : MediaQueueController {
+actual class MediaPlayerController actual constructor() : BaseMediaPlayerController() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
     private var cachePolicy: CachePolicy = CachePolicy()
 
     private val _events = MutableStateFlow(PlayerEvent(PlaybackState.Idle, 0, 0, 0))
-    actual val events = _events.asStateFlow()
+    actual override val events = _events.asStateFlow()
 
     // 대기열
     private val _queue = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -145,6 +146,10 @@ actual class MediaPlayerController : MediaQueueController {
 
     // 프리로드 정책(보관)
     private var preloadPolicy: PreloadPolicy = PreloadPolicy()
+
+    init {
+        ensurePlayer()
+    }
 
     /** 내부 ExoPlayer 인스턴스를 보장합니다. */
     private fun ensurePlayer() {
@@ -189,7 +194,10 @@ actual class MediaPlayerController : MediaQueueController {
         val list = _queue.value
         if (list.isEmpty()) return
         currentIndex = (currentIndex + 1).coerceAtMost(list.lastIndex)
-        scope.launch { prepare(list[currentIndex], cachePolicy); play() }
+        scope.launch {
+            prepare(list[currentIndex], cachePolicy)
+            play()
+        }
     }
 
     /** 이전 항목으로 이동합니다. */
@@ -197,7 +205,10 @@ actual class MediaPlayerController : MediaQueueController {
         val list = _queue.value
         if (list.isEmpty()) return
         currentIndex = (currentIndex - 1).coerceAtLeast(0)
-        scope.launch { prepare(list[currentIndex], cachePolicy); play() }
+        scope.launch {
+            prepare(list[currentIndex], cachePolicy)
+            play()
+        }
     }
 
     /** @return 현재 항목 또는 null */
@@ -208,7 +219,7 @@ actual class MediaPlayerController : MediaQueueController {
      * @param item 준비할 미디어 항목
      * @param cachePolicy 적용할 캐시 정책
      */
-    actual suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy) {
+    actual override suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy) {
         this.cachePolicy = cachePolicy
         ensurePlayer()
         val exo = player!!
@@ -225,11 +236,26 @@ actual class MediaPlayerController : MediaQueueController {
     /**
      * Android PlayerView에 내부 플레이어를 연결합니다.
      *
-     * @param playerView Android Media3 PlayerView 인스턴스
+     * @param view Android Media3 PlayerView 인스턴스
      */
-    fun attachTo(playerView: PlayerView) {
+    fun attachTo(view: PlayerView) {
         ensurePlayer()
-        playerView.player = player
+        view.player = player
+    }
+
+    /**
+     * ExoPlayer에 TextureView를 연결합니다.
+     */
+    fun attachTo(view: TextureView) {
+        ensurePlayer()
+        player?.setVideoTextureView(view)
+    }
+
+    /**
+     * ExoPlayer에 TextureView 연결을 해제 합니다.
+     */
+    fun detach(view: TextureView) {
+        player?.clearVideoTextureView(view)
     }
 
     /**
@@ -243,12 +269,12 @@ actual class MediaPlayerController : MediaQueueController {
     }
 
     /** 재생 시작 또는 재개합니다. */
-    actual fun play() {
+    actual override fun play() {
         player?.play()
     }
 
     /** 일시 정지합니다. */
-    actual fun pause() {
+    actual override fun pause() {
         player?.pause()
     }
 
@@ -256,7 +282,7 @@ actual class MediaPlayerController : MediaQueueController {
      * 재생을 정지합니다.
      * @param release true 이면 내부 자원을 함께 해제합니다.
      */
-    actual fun stop(release: Boolean) {
+    actual override fun stop(release: Boolean) {
         player?.stop()
         if (release) {
             player?.release(); player = null
@@ -265,31 +291,31 @@ actual class MediaPlayerController : MediaQueueController {
     }
 
     /** @param positionMillis 이동할 위치(밀리초) */
-    actual fun seekTo(positionMillis: Long) {
+    actual override fun seekTo(positionMillis: Long) {
         player?.seekTo(positionMillis)
     }
 
     /** @param speed 배속 값(예: 1.0f) */
-    actual fun setSpeed(speed: Float) {
+    actual override fun setSpeed(speed: Float) {
         player?.setPlaybackSpeed(speed)
     }
 
     /** @param volume 0.0..1.0 범위의 값 */
-    actual fun setVolume(volume: Float) {
+    actual override fun setVolume(volume: Float) {
         player?.volume = volume.coerceIn(0f, 1f)
     }
 
     /** @return 재생 중이면 true */
-    actual fun isPlaying(): Boolean = player?.isPlaying == true
+    actual override fun isPlaying(): Boolean = player?.isPlaying == true
 
     /** @return 현재 위치(밀리초) */
-    actual fun currentPositionMillis(): Long = player?.currentPosition ?: 0L
+    actual override fun currentPositionMillis(): Long = player?.currentPosition ?: 0L
 
     /** @return 전체 길이(밀리초, 알 수 없으면 0) */
-    actual fun durationMillis(): Long = player?.duration ?: 0L
+    actual override fun durationMillis(): Long = player?.duration ?: 0L
 
     /** @param policy 적용할 프리로드 정책 */
-    actual fun configurePreloader(policy: PreloadPolicy) {
+    actual override fun configurePreloader(policy: PreloadPolicy) {
         this.preloadPolicy = policy
     }
 
@@ -307,7 +333,7 @@ actual class MediaPlayerController : MediaQueueController {
      * @param item 대상 항목
      * @param headMillis 앞부분 프리로드 목표 시간(밀리초)
      */
-    actual suspend fun preload(item: MediaItem, headMillis: Long) {
+    actual override suspend fun preload(item: MediaItem, headMillis: Long) {
         if (item.isLive || cachePolicy.mode == CacheMode.None) return
 
         val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
@@ -358,7 +384,7 @@ actual class MediaPlayerController : MediaQueueController {
      *
      * @param item 대상 항목
      */
-    actual suspend fun downloadOffline(item: MediaItem) {
+    actual override suspend fun downloadOffline(item: MediaItem) {
         if (item.isLive || cachePolicy.mode == CacheMode.None) return
 
         val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
@@ -406,7 +432,7 @@ actual class MediaPlayerController : MediaQueueController {
      * 지정 항목의 오프라인/캐시 데이터를 제거합니다.
      * @param itemId 제거할 항목 식별자
      */
-    actual suspend fun removeOffline(itemId: String) {
+    actual override suspend fun removeOffline(itemId: String) {
         val cache: Cache = AndroidCacheHolder.cache(cachePolicy)
         val customKey = cacheKeyForId(itemId)
         withContext(Dispatchers.IO) {
@@ -422,7 +448,7 @@ actual class MediaPlayerController : MediaQueueController {
      * @param itemId 대상 항목 식별자
      * @return [CacheInfo]
      */
-    actual suspend fun getCacheInfo(itemId: String): CacheInfo {
+    actual override suspend fun getCacheInfo(itemId: String): CacheInfo {
         // 간단 구현: 총 바이트를 알기 어렵기 때문에 cached 값만 보고 offlineReady 는 false 처리
         return CacheInfo(itemId = itemId, bytesCached = 0, bytesTotal = null, offlineReady = false)
     }

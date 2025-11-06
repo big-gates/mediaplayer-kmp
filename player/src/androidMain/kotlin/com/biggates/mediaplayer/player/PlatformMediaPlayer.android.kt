@@ -1,13 +1,17 @@
 package com.biggates.mediaplayer.player
 
 import android.app.Application
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.PlayerView
 
 /**
  * Android 실제 구현: Media3 PlayerView 를 AndroidView 로 렌더링합니다.
@@ -27,20 +31,49 @@ actual fun PlatformMediaPlayer(
     mediaItem: MediaItem,
     autoPlay: Boolean,
     loop: Boolean,
-    mute: Boolean
+    mute: Boolean,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    controller.play()
+                }
+
+                Lifecycle.Event.ON_STOP -> {
+                    controller.pause()
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     // 실제 비디오 뷰 렌더링
     AndroidView(
         modifier = modifier,
-        factory = { context ->
-            PlayerView(context).apply {
-                useController = false // 화면 위 컨트롤 숨김(필요하면 true)
+        factory = {
+            TextureView(context).apply {
+                // 마지막 프레임 유지 시 잔상/검정 최소화
+                isOpaque = false
+                // 컨트롤러 내부의 ExoPlayer에 이 TextureView를 붙임
                 controller.attachTo(this)
             }
         },
-        update = { playerView ->
-            controller.attachTo(playerView)
+        update = {
+            controller.attachTo(it)
             controller.setRepeatAll(loop)
+        },
+        onRelease = {
+            controller.detach(it)
         }
     )
 
@@ -52,13 +85,6 @@ actual fun PlatformMediaPlayer(
         loop = loop,
         mute = mute
     )
-
-    // 뷰가 제거될 때 일시 정지(필요 시 정지/해제)
-    DisposableEffect(Unit) {
-        onDispose {
-            controller.pause()
-        }
-    }
 }
 
 actual typealias PlatformContext = Application
