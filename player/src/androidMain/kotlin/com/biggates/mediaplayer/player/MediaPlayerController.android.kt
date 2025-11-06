@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.view.TextureView
+import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -53,16 +54,21 @@ actual class PlatformBatteryInfoProvider actual constructor() : BatteryInfoProvi
     actual override suspend fun batteryPercentage(): Int {
         val applicationContext: Context = PlatformMediaPlayer.context
 
-        val batteryManager = applicationContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val capacityPercent = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val batteryManager =
+            applicationContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val capacityPercent =
+            batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         if (capacityPercent in 0..100) return capacityPercent
 
         val intentFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         val batteryStatusIntent: Intent? = applicationContext.registerReceiver(null, intentFilter)
 
-        val batteryLevel: Int = batteryStatusIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val batteryScale: Int = batteryStatusIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-        val percentage: Int = if (batteryLevel >= 0 && batteryScale > 0) (batteryLevel * 100 / batteryScale) else -1
+        val batteryLevel: Int =
+            batteryStatusIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val batteryScale: Int =
+            batteryStatusIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val percentage: Int =
+            if (batteryLevel >= 0 && batteryScale > 0) (batteryLevel * 100 / batteryScale) else -1
 
         return percentage.takeIf { it in 0..100 } ?: 100
     }
@@ -82,10 +88,12 @@ actual class PlatformNetworkInfoProvider actual constructor() : NetworkInfoProvi
      */
     actual override suspend fun isWifiConnected(): Boolean {
         val applicationContext: Context = PlatformMediaPlayer.context
-        val connectivityManager = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val connectivityManager =
+            applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
         val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val networkCapabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
+        val networkCapabilities =
+            connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
 
         return networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
@@ -99,6 +107,7 @@ actual class PlatformNetworkInfoProvider actual constructor() : NetworkInfoProvi
 @UnstableApi
 internal object AndroidCacheHolder {
     private var sharedCache: Cache? = null
+
     /**
      * 캐시 인스턴스를 반환합니다. 없으면 생성합니다.
      * @param cachePolicy 적용할 캐시 정책
@@ -110,7 +119,9 @@ internal object AndroidCacheHolder {
         val evictor = LeastRecentlyUsedCacheEvictor(cachePolicy.diskMaxBytes)
         val directory = File(applicationContext.filesDir, "media_cache")
         if (!directory.exists()) directory.mkdirs()
-        return sharedCache ?: SimpleCache(directory, evictor, databaseProvider).also { sharedCache = it }
+        return sharedCache ?: SimpleCache(directory, evictor, databaseProvider).also {
+            sharedCache = it
+        }
     }
 }
 
@@ -136,6 +147,9 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
     private var player: ExoPlayer? = null
     private var cachePolicy: CachePolicy = CachePolicy()
 
+    private var targetView: View? = null
+    private var playerListener: Player.Listener? = null
+
     private val _events = MutableStateFlow(PlayerEvent(PlaybackState.Idle, 0, 0, 0))
     actual override val events = _events.asStateFlow()
 
@@ -155,7 +169,8 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
     private fun ensurePlayer() {
         if (player != null) return
         val exoPlayer = ExoPlayer.Builder(PlatformMediaPlayer.context).build()
-        exoPlayer.addListener(object : Player.Listener {
+
+        val listener = object : Player.Listener {
             override fun onEvents(pl: Player, e: Player.Events) {
                 val state = when (pl.playbackState) {
                     Player.STATE_BUFFERING -> PlaybackState.Buffering
@@ -179,7 +194,9 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
             override fun onPlayerError(error: PlaybackException) {
                 _events.update { it.copy(state = PlaybackState.Error, error = error) }
             }
-        })
+        }
+        exoPlayer.addListener(listener)
+        playerListener = listener
         player = exoPlayer
     }
 
@@ -240,6 +257,7 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
      */
     fun attachTo(view: PlayerView) {
         ensurePlayer()
+        targetView = view
         view.player = player
     }
 
@@ -248,14 +266,8 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
      */
     fun attachTo(view: TextureView) {
         ensurePlayer()
+        targetView = view
         player?.setVideoTextureView(view)
-    }
-
-    /**
-     * ExoPlayer에 TextureView 연결을 해제 합니다.
-     */
-    fun detach(view: TextureView) {
-        player?.clearVideoTextureView(view)
     }
 
     /**
@@ -285,9 +297,33 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
     actual override fun stop(release: Boolean) {
         player?.stop()
         if (release) {
-            player?.release(); player = null
+            releaseAll()
         }
         _events.update { it.copy(state = PlaybackState.Idle) }
+    }
+
+    private fun releaseAll(){
+        val exo = player
+
+        // 표면 분리 (검은화면/잔상 최소화)
+        when (val v = targetView) {
+            is PlayerView -> v.player = null
+            is TextureView -> try { exo?.clearVideoTextureView(v) } catch (_: Throwable) {}
+        }
+        try { exo?.clearVideoSurface() } catch (_: Throwable) {}
+        targetView = null
+
+        // 리스너 제거
+        playerListener?.let { l -> exo?.removeListener(l) }
+        playerListener = null
+
+        // 아이템/큐/상태 정리
+        try { exo?.stop() } catch (_: Throwable) {}
+        try { exo?.clearMediaItems() } catch (_: Throwable) {}
+
+        // 실제 플레이어 해제
+        try { exo?.release() } catch (_: Throwable) {}
+        player = null
     }
 
     /** @param positionMillis 이동할 위치(밀리초) */
@@ -336,8 +372,10 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
     actual override suspend fun preload(item: MediaItem, headMillis: Long) {
         if (item.isLive || cachePolicy.mode == CacheMode.None) return
 
-        val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
-        val isDash = item.mimeType?.contains("dash", true) == true || item.url.endsWith(".mpd", true)
+        val isHls =
+            item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
+        val isDash =
+            item.mimeType?.contains("dash", true) == true || item.url.endsWith(".mpd", true)
         if (isHls || isDash) return
 
         val cache: Cache = AndroidCacheHolder.cache(cachePolicy)
@@ -387,10 +425,18 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
     actual override suspend fun downloadOffline(item: MediaItem) {
         if (item.isLive || cachePolicy.mode == CacheMode.None) return
 
-        val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
-        val isDash = item.mimeType?.contains("dash", true) == true || item.url.endsWith(".mpd", true)
-        if (isHls) { downloadHlsAll(item); return }
-        if (isDash) { downloadDashAll(item); return }
+        val isHls =
+            item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
+        val isDash =
+            item.mimeType?.contains("dash", true) == true || item.url.endsWith(".mpd", true)
+        if (isHls) {
+            downloadHlsAll(item)
+            return
+        }
+        if (isDash) {
+            downloadDashAll(item)
+            return
+        }
 
         val cache: Cache = AndroidCacheHolder.cache(cachePolicy)
         val customKey = cacheKeyFor(item)
@@ -443,6 +489,7 @@ actual class MediaPlayerController actual constructor() : BaseMediaPlayerControl
             }
         }
     }
+
     /**
      * 지정 항목의 캐시 현황을 조회합니다.
      * @param itemId 대상 항목 식별자

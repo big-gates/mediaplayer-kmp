@@ -61,19 +61,20 @@ actual fun PlatformMediaPlayer(
     AndroidView(
         modifier = modifier,
         factory = {
-            TextureView(context).apply {
+            val view = TextureView(context).apply {
                 // 마지막 프레임 유지 시 잔상/검정 최소화
                 isOpaque = false
                 // 컨트롤러 내부의 ExoPlayer에 이 TextureView를 붙임
-                controller.attachTo(this)
             }
+            controller.attachTo(view)
+            view
         },
         update = {
             controller.attachTo(it)
             controller.setRepeatAll(loop)
         },
         onRelease = {
-            controller.detach(it)
+            controller.stop(true)
         }
     )
 

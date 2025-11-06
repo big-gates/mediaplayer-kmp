@@ -19,6 +19,9 @@ import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerLayer
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
+import platform.AVFoundation.asset
+import platform.AVFoundation.cancelLoading
+import platform.AVFoundation.cancelPendingSeeks
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
@@ -26,6 +29,7 @@ import platform.AVFoundation.pause
 import platform.AVFoundation.play
 import platform.AVFoundation.rate
 import platform.AVFoundation.removeTimeObserver
+import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.volume
 import platform.CoreMedia.CMTimeGetSeconds
@@ -107,7 +111,8 @@ actual class PlatformNetworkInfoProvider actual constructor() : NetworkInfoProvi
             val flags = flagsVar.value                              // UInt32
             val isReachable = (flags and kSCNetworkReachabilityFlagsReachable) != 0u
             val isCellular = (flags and kSCNetworkReachabilityFlagsIsWWAN) != 0u
-            val isConnectionRequired = (flags and kSCNetworkReachabilityFlagsConnectionRequired) != 0u
+            val isConnectionRequired =
+                (flags and kSCNetworkReachabilityFlagsConnectionRequired) != 0u
 
             isReachable && !isConnectionRequired && !isCellular
         }
@@ -118,15 +123,18 @@ actual class PlatformNetworkInfoProvider actual constructor() : NetworkInfoProvi
  * iOS 실제 플레이어 구현입니다. AVPlayer 를 사용합니다.
  */
 @OptIn(ExperimentalForeignApi::class)
-actual class MediaPlayerController actual constructor(): BaseMediaPlayerController() {
+actual class MediaPlayerController actual constructor() : BaseMediaPlayerController() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var avPlayer: AVPlayer? = null
     private var periodicObserver: Any? = null
     private var currentIndex: Int = 0
+
     // 프리로드 정책(보관)
     private var preloadPolicy: PreloadPolicy = PreloadPolicy()
     private var targetView: UIView? = null
     private var playerLayer: AVPlayerLayer? = null
+
+    private var endObserverToken: Any? = null
 
     private val _events = MutableStateFlow(PlayerEvent(PlaybackState.Idle, 0, 0, 0))
     actual override val events = _events.asStateFlow()
@@ -168,7 +176,7 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
     /**
      * 항목을 준비합니다.
      * @param item 준비할 미디어 항목
-     * @param cachePolicy 적용할 캐시 정책(미사용; iOS는 스트리밍 우선)
+     * @param cachePolicy 적용할 캐시 정책(미사용, iOS는 스트리밍 우선)
      */
     actual override suspend fun prepare(item: MediaItem, cachePolicy: CachePolicy) {
         releaseObservers()
@@ -187,19 +195,22 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
             queue = dispatch_get_main_queue(),
             usingBlock = { time ->
                 val posSec = CMTimeGetSeconds(time).coerceAtLeast(0.0)
-                val durSec = CMTimeGetSeconds(playerItem.duration).takeIf { it.isFinite() && it > 0 } ?: 0.0
+                val durSec =
+                    CMTimeGetSeconds(playerItem.duration).takeIf { it.isFinite() && it > 0 } ?: 0.0
                 _events.update {
                     it.copy(
                         positionMillis = (posSec * 1000).toLong(),
                         durationMillis = (durSec * 1000).toLong(),
-                        state = if ((avPlayer?.rate ?: 0f) > 0f) PlaybackState.Playing else PlaybackState.Paused
+                        state = if ((avPlayer?.rate
+                                ?: 0f) > 0f
+                        ) PlaybackState.Playing else PlaybackState.Paused
                     )
                 }
             }
         )
 
         // 항목 종료 알림
-        NSNotificationCenter.defaultCenter.addObserverForName(
+        endObserverToken = NSNotificationCenter.defaultCenter.addObserverForName(
             name = AVPlayerItemDidPlayToEndTimeNotification,
             `object` = playerItem,
             queue = NSOperationQueue.mainQueue,
@@ -211,9 +222,16 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
     }
 
     /** 재생 시작 또는 재개합니다. */
-    actual override fun play() { avPlayer?.play(); _events.update { it.copy(state = PlaybackState.Playing) } }
+    actual override fun play() {
+        avPlayer?.play()
+        _events.update { it.copy(state = PlaybackState.Playing) }
+    }
+
     /** 일시 정지합니다. */
-    actual override fun pause() { avPlayer?.pause(); _events.update { it.copy(state = PlaybackState.Paused) } }
+    actual override fun pause() {
+        avPlayer?.pause()
+        _events.update { it.copy(state = PlaybackState.Paused) }
+    }
 
     /**
      * 재생을 정지합니다.
@@ -221,14 +239,46 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
      */
     actual override fun stop(release: Boolean) {
         avPlayer?.pause()
-        if (release) { releaseObservers(); avPlayer = null }
+        if (release) {
+            releaseAll()
+        }
         _events.update { it.copy(state = PlaybackState.Idle) }
+    }
+
+    /**
+     * 모든 리소스 정리
+     */
+    private fun releaseAll() {
+        releaseObservers()
+        endObserverToken?.let {
+            NSNotificationCenter.defaultCenter.removeObserver(it)
+            endObserverToken = null
+        }
+
+        // 레이어/뷰 정리 (메인 큐)
+        dispatch_async(dispatch_get_main_queue()) {
+            playerLayer?.let { layer ->
+                // 플레이어 분리 후 슈퍼레이어에서 제거
+                layer.player = null
+                layer.removeFromSuperlayer()
+            }
+            playerLayer = null
+            // targetView에 우리가 붙여둔 레이어가 남아있지 않도록 보수적으로 정리
+            (targetView?.layer?.sublayers as? List<CALayer>)?.forEach { it.removeFromSuperlayer() }
+            targetView = null
+        }
+
+        // 플레이어/아이템 로딩 취소 및 분리
+        avPlayer?.currentItem?.cancelPendingSeeks()
+        avPlayer?.currentItem?.asset?.cancelLoading()
+        avPlayer?.replaceCurrentItemWithPlayerItem(null)
+        avPlayer = null
     }
 
     /**
      * iOS UIView 에 AVPlayerLayer 를 연결합니다.
      *
-     * @param containerView 비디오를 표시할 컨테이너 뷰
+     * @param view 비디오를 표시할 컨테이너 뷰
      */
     fun attachTo(view: UIView) {
         targetView = view
@@ -274,17 +324,26 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
     }
 
     /** @param speed 배속 값 */
-    actual override fun setSpeed(speed: Float) { avPlayer?.rate = speed; _events.update { it.copy(speed = speed) } }
+    actual override fun setSpeed(speed: Float) {
+        avPlayer?.rate = speed
+        _events.update { it.copy(speed = speed) }
+    }
 
     /** @param volume 0.0..1.0 범위의 값 */
-    actual override fun setVolume(volume: Float) { avPlayer?.volume = volume.coerceIn(0f, 1f) }
+    actual override fun setVolume(volume: Float) {
+        avPlayer?.volume = volume.coerceIn(0f, 1f)
+    }
 
     /** @return 재생 중이면 true */
     actual override fun isPlaying(): Boolean = (avPlayer?.rate ?: 0f) > 0f
+
     /** @return 현재 위치(밀리초) */
-    actual override fun currentPositionMillis(): Long = avPlayer?.currentTime()?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
+    actual override fun currentPositionMillis(): Long =
+        avPlayer?.currentTime()?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
+
     /** @return 전체 길이(밀리초, 알 수 없으면 0) */
-    actual override fun durationMillis(): Long = avPlayer?.currentItem?.duration?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
+    actual override fun durationMillis(): Long =
+        avPlayer?.currentItem?.duration?.let { (CMTimeGetSeconds(it) * 1000).toLong() } ?: 0L
 
     /** @param policy 적용할 프리로드 정책 */
     actual override fun configurePreloader(policy: PreloadPolicy) {
@@ -305,7 +364,8 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
         if (item.isLive) return
 
         // HLS(m3u8)만 AVAssetDownloadURLSession 기반 프리로드를 지원한다.
-        val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
+        val isHls =
+            item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
         if (!isHls) return
 
         IosAssetDownloader.downloadHeadAndCancel(item, headMillis)
@@ -319,7 +379,8 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
     actual override suspend fun downloadOffline(item: MediaItem) {
         if (item.isLive) return
 
-        val isHls = item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
+        val isHls =
+            item.mimeType?.contains("mpegurl", true) == true || item.url.endsWith(".m3u8", true)
         if (!isHls) return
 
         IosAssetDownloader.downloadAll(item)
@@ -338,6 +399,9 @@ actual class MediaPlayerController actual constructor(): BaseMediaPlayerControll
 
     /** 내부 옵저버 해제 */
     private fun releaseObservers() {
-        periodicObserver?.let { obs -> avPlayer?.removeTimeObserver(obs); periodicObserver = null }
+        periodicObserver?.let { obs ->
+            avPlayer?.removeTimeObserver(obs)
+            periodicObserver = null
+        }
     }
 }

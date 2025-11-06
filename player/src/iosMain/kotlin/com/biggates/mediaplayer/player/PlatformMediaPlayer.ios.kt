@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import platform.UIKit.UIView
 
 /**
@@ -26,6 +29,29 @@ actual fun PlatformMediaPlayer(
     mute: Boolean
 ) {
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    controller.play()
+                }
+
+                Lifecycle.Event.ON_STOP -> {
+                    controller.pause()
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     UIKitView(
         modifier = modifier,
         factory = {
@@ -36,6 +62,9 @@ actual fun PlatformMediaPlayer(
         update = { view ->
             controller.attachTo(view)
             controller.onLayoutChanged()
+        },
+        onRelease = { 
+            controller.stop(release = true)
         }
     )
 
