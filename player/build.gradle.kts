@@ -1,5 +1,3 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.androidKotlinMultiplatformLibrary)
@@ -17,12 +15,6 @@ kotlin {
         namespace = "com.biggates.mediaplayer.player"
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
-
-        compilations.configureEach {
-            compilerOptions.configure {
-                jvmTarget.set(JvmTarget.JVM_17)
-            }
-        }
 
         withHostTestBuilder {
         }
@@ -82,7 +74,7 @@ mavenPublishing {
     }
 
     coordinates(
-        groupId = "com.biggates",
+        groupId = "io.github.big-gates",
         artifactId = "mediaplayer",
         version = "0.0.1",
     )
@@ -105,7 +97,7 @@ mavenPublishing {
             developer {
                 id = "big-gates"
                 name = "Big Gates"
-                email = "biggatescorp@gamil.com"
+                email = "biggatescorp@gmail.com"
                 url = "https://github.com/big-gates"
             }
         }
